@@ -1,7 +1,8 @@
 // Runtime test of the Firefox build (node scripts/build-firefox.js first) in the real Firefox: headless,
 // temporary profile. A local server plays a store BuyTracker can't read and a self-hosted recipe worker,
 // so Firefox's consent gate is checked by counting what reaches the "worker", without touching the
-// production service. One real store (MagBak, Shopify) checks the background fetch.
+// production service. Two real stores check the background fetch: MagBak (Shopify) and Amazon. Google's
+// results page is a local copy of its markup.
 //
 //   mkdir -p /tmp/bt-fftest && cd /tmp/bt-fftest && npm i puppeteer-core   # once
 //   node /path/to/buytracker/test/firefox.mjs                              # from that directory
@@ -29,6 +30,13 @@ const server = http.createServer((req, res) => {
       <h1>Test Lamp 3000</h1><p>A very good lamp. Warm light, brass finish.</p>
       <button id="buy">Add to cart</button>
       <script>window.__lampInfo = { amount: 19.99 };</script></body></html>`);
+    return;
+  }
+  if (req.url.startsWith('/shelf')) { // another store with the same product, from a search result
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end(`<!doctype html><html lang="en"><head><title>Test Lamp 3000 | Shelf</title><script type="application/ld+json">
+      { "@context": "https://schema.org", "@type": "Product", "name": "Test Lamp 3000", "offers": { "@type": "Offer",
+        "price": "17.50", "priceCurrency": "EUR", "availability": "https://schema.org/InStock" } }</script></head><body><h1>Test Lamp 3000</h1></body></html>`);
     return;
   }
   if (req.url.startsWith('/recipe') && req.method === 'POST') {
@@ -84,7 +92,8 @@ async function openExt(from, file) {
 }
 
 try {
-  const extId = await browser.installExtension(EXT);
+  const ext = await browser.installExtension(EXT);
+  const extId = ext?.id ?? ext; // an object since puppeteer 25
   ok(extId === ID, `installed as ${extId}`);
 
   const welcome = await findExt('welcome.html');
@@ -106,8 +115,8 @@ try {
   await prod.goto('https://eu.magbak.com/products/magbak-phone-mount-and-charger-for-tesla-25w', { waitUntil: 'load', timeout: 60000 }).catch(() => {});
   await new Promise((r) => setTimeout(r, 2500));
   const truth = await prod.evaluate(() => fetch(location.pathname + '.js').then((r) => r.json())
-    // No ?variant= in the URL: BuyTracker reports the product-level price, which Shopify sets to the lowest variant's.
-    .then((j) => ({ price: j.price / 100, inStock: !!j.available }))).catch(() => null);
+    // No ?variant= in the URL: the default variant's price, the first in stock (src/lib/shopify.js).
+    .then((j) => ({ price: (j.variants.find((v) => v.available) || j.variants[0]).price / 100 }))).catch(() => null);
   await prod.bringToFront();
   const add = await popup.evaluate(() => chrome.runtime.sendMessage({ type: 'addCurrentTab' }));
   ok(add?.ok, `addCurrentTab: ${add?.ok ? add.watch.title?.slice(0, 40) : JSON.stringify(add)}`);
@@ -206,6 +215,65 @@ try {
   await sleep(800);
   const toast = await pop.$eval('#toast', (t) => (t.classList.contains('hidden') ? null : t.textContent));
   ok(!!toast, `error toast: "${toast}"`);
+
+  // 6. Amazon is read without a tab.
+  const amz = await pop.evaluate(async (w) => {
+    const { watches } = await chrome.storage.local.get('watches');
+    await chrome.storage.local.set({ watches: { ...watches, [w.id]: w } });
+    const opened = [];
+    const on = (t) => opened.push(t.id);
+    chrome.tabs.onCreated.addListener(on);
+    const r = await chrome.runtime.sendMessage({ type: 'checkNow', id: w.id });
+    chrome.tabs.onCreated.removeListener(on);
+    return { w: r?.watch, error: r?.error, tabs: opened.length };
+  }, { id: 'w_amz', url: 'https://www.amazon.it/dp/B087DFFJRD', title: 'Amazon', watchType: 'both', fetchMode: 'tab', intervalMin: 360, history: [], createdAt: Date.now() });
+  ok(amz.w?.lastStatus === 'ok' && amz.w.lastPrice > 0 && amz.w.currency === 'EUR' && amz.tabs === 0,
+    `Amazon: status=${amz.w?.lastStatus} price=${amz.w?.lastPrice} ${amz.w?.currency}, tabs opened ${amz.tabs} ${amz.w?.lastError || amz.error || ''}`);
+
+  // 7. "Find in other stores": the linked tab gets the buttons, upright and under the title, and one press
+  // adds the result to the product's group. The user's own searches get nothing.
+  const results = `<!doctype html><html><head><title>results</title></head><body><div id="tads"><a href="${ORIGIN}/ad"><h3>An ad</h3></a></div>
+    <div id="rso"><div style="transform: scaleY(-1)"><a href="${ORIGIN}/shelf" style="display: block; transform: scaleY(-1)"><h3>Test Lamp 3000 at Shelf</h3></a>
+    <div style="transform: scaleY(-1)">Shelf</div></div></div></body></html>`;
+  const google = async (p) => {
+    await p.setRequestInterception(true);
+    p.on('request', (q) => (new URL(q.url()).hostname === 'www.google.com' ? q.respond({ status: 200, contentType: 'text/html', body: results }) : q.continue()).catch(() => {}));
+    // The page is in place long before puppeteer says so, if it ever does: wait for it, not for puppeteer.
+    p.goto('https://www.google.com/search?q=lamp').catch(() => {});
+    for (let i = 0; i < 60 && !await p.evaluate(() => document.title === 'results' && !!document.querySelector('#rso h3')).catch(() => false); i++) await sleep(250);
+    await sleep(1500);
+    return p.evaluate(() => [...document.querySelectorAll('#rso [data-buytracker], #tads [data-buytracker]')].map((h) => {
+      const b = h.getBoundingClientRect(), t = document.querySelector('#rso h3').getBoundingClientRect();
+      let up = 1;
+      for (let e = h; e; e = e.parentElement) if (new DOMMatrix(getComputedStyle(e).transform).d < 0) up = -up;
+      return { ad: !!h.closest('#tads'), upright: up > 0, below: b.top >= t.bottom - 1, x: b.left + b.width / 2, y: b.top + b.height / 2 };
+    }));
+  };
+  const known = new Set(await browser.pages());
+  const find = await pop.evaluate((id) => chrome.runtime.sendMessage({ type: 'findElsewhere', id }), addL.watch.id);
+  let tab = null;
+  for (let i = 0; i < 40 && !tab; i++) { await sleep(250); tab = (await browser.pages()).find((p) => !known.has(p)); }
+  ok(find?.ok && tab, `Find in other stores opened a tab ${find?.error || ''}`);
+  await sleep(1500);
+  const btns = await google(tab);
+  ok(btns.length === 1 && !btns[0].ad && btns[0].upright && btns[0].below, `one button, on the result, upright and under its title: ${JSON.stringify(btns)}`);
+  const own = await browser.newPage();
+  ok((await google(own)).length === 0, 'no button in the user’s own search');
+  if (btns.length) {
+    await tab.bringToFront();
+    await tab.mouse.click(btns[0].x, btns[0].y);
+    let ws = [];
+    for (let i = 0; i < 60; i++) {
+      await sleep(500);
+      ws = await pop.evaluate(async () => Object.values((await chrome.storage.local.get('watches')).watches));
+      if (ws.some((w) => w.url.endsWith('/shelf') && w.group)) break;
+    }
+    const shelf = ws.find((w) => w.url.endsWith('/shelf')), lampW = ws.find((w) => w.id === addL.watch.id);
+    ok(shelf?.lastPrice === 17.5 && shelf.group && shelf.group === lampW?.group, `pressed: added at ${shelf?.lastPrice} ${shelf?.currency}, in the lamp's group (${!!shelf?.group && shelf.group === lampW?.group})`);
+    const grouped = await openExt(pop, 'popup.html?g');
+    const text = await grouped.evaluate(() => document.body.innerText);
+    ok(/2 stores/.test(text), `popup shows the group: ${JSON.stringify((text.match(/.*2 stores.*/) || [''])[0])}`);
+  }
 
   ok(errors.length === 0, 'no page errors' + (errors.length ? ': ' + errors.join(' | ') : ''));
 } catch (e) {
