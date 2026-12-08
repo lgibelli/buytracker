@@ -144,12 +144,12 @@ Upload `buytracker-firefox.zip` (`node scripts/build-firefox.js`). Free; no deve
 
 ```
 • Compare stores: watch the same product at several stores as one item, with the best price on top. "Find in other stores" searches Google for the product, and a "+ BuyTracker" button on each result adds that store.
-• Amazon prices are read without opening a tab.
+• Most Amazon prices are now read without opening a tab.
 • Sync: your watch list follows you to your other computers through Firefox Sync (tick "Add-ons" in its settings). You can turn it off in Settings.
 • Price alerts show the old price, the new one and the difference.
 • Shopify stores: the price is the one for your country and for the variant the page shows.
 • A short tour of the popup for new users.
-• Removed: the option to use your own Claude API key. The free recipe creator covers those stores.
+• Removed: the option to use your own Claude API key. For stores BuyTracker can't read on its own, there is the free recipe creator.
 ```
 
 - **Notes to reviewer:** (no account needed)
@@ -157,7 +157,7 @@ Upload `buytracker-firefox.zip` (`node scripts/build-firefox.js`). Free; no deve
 ```
 No account or login is needed. To test: open a product page (e.g. https://eu.magbak.com/products/magbak-phone-mount-and-charger-for-tesla-25w), click the toolbar icon, then "Watch this page". The popup shows the price and stock; the refresh button re-checks in the background. Right-click a page for the same via the context menu.
 
-Data: nothing leaves the browser unless the user chooses to, and never before Firefox's own data-collection consent (src/lib/consent.js requests it from the click that needs it; background.js runCheck/reportWrong and report.js check it before sending). Page data (websiteContent, browsingActivity) is used only: (1) when the user presses "Allow for <store>" on a store BuyTracker can't read, which sends that page's address without query string and a short extract to the developer's recipe service (buytracker-recipes.nervoso.workers.dev); (2) in a wrong-result report the user chooses to send; (3) if the user enters their own self-hosted worker. Error reports (technicalAndInteraction) are sent only if the user allows them in Firefox's prompt or the Settings switch. No account, no identifier.
+Data: nothing is sent to the developer unless the user chooses to, and never before Firefox's own data-collection consent (src/lib/consent.js requests it from the click that needs it; background.js runCheck/reportWrong and report.js check it before sending). Page data (websiteContent, browsingActivity) is used only: (1) when the user presses "Allow for <store>" on a store BuyTracker can't read, which sends that page's address without query string and a short extract to the developer's recipe service (buytracker-recipes.nervoso.workers.dev); (2) in a wrong-result report the user chooses to send; (3) if the user enters their own self-hosted worker. Error reports (technicalAndInteraction) are sent only if the user allows them in Firefox's prompt or the Settings switch. No account, no identifier. The watch list, without its price history, is also kept in storage.sync, which Firefox Sync carries to the user's other computers; a switch in Settings turns that off.
 
 The recipes the service returns are data, never code: CSS selectors and a dotted path to a page global, checked by sanitizeRecipe() and read by applyRecipe() in src/lib/recipe.js. <all_urls> is needed because any store's product page can be watched; pages are read only when the user adds a watch and on its scheduled re-checks.
 
