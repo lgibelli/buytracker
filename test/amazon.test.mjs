@@ -51,6 +51,8 @@ r = readAmazon(page('<form id="buyOneClick"><input id="one-click-button" type="s
 ok(r === null, 'a Kindle book: another layout, left to the tab', r);
 r = readAmazon('<!DOCTYPE html><html><head><meta http-equiv="refresh" content="5; URL=\'/dp/B0CGLZZ9GC?bm-verify=AAQ\'" /><title>&nbsp;</title></head><body><iframe></iframe></body></html>');
 ok(r?.kind === 'blocked', 'a robot check', r);
+r = readAmazon('<!doctype html><html lang="it-it"><body><form id="nav-search-bar-form"></form><div id="dp" class="pc_accessory"><div id="dp-container"></div></div></body></html>');
+ok(r?.kind === 'empty', 'the page’s frame with no product: a first visit without cookies', r);
 
 console.log(fails ? `\n${fails} FAILED` : '\nall passed');
 process.exit(fails ? 1 : 0);

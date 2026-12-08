@@ -32,10 +32,12 @@ const UNAVAILABLE = /currently unavailable|temporarily (?:unavailable|out of sto
 //   { kind: 'unavailable', title }                            nobody sells it now
 //   { kind: 'nofeatured', title }                             only "See all buying options": no price of its own
 //   { kind: 'blocked' }                                       not a product page: a robot check
+//   { kind: 'empty' }                                         the page's frame with no product in it, as Amazon
+//                                                             may answer a browser that has no cookies from it yet
 //   null                                                      a product page laid out another way (Kindle books)
 export function readAmazon(html) {
   const t = /<span[^>]*\sid="productTitle"[^>]*>([\s\S]*?)<\/span>/.exec(html);
-  if (!t) return /\sid="(?:dp|dp-container|ppd)"/.test(html) ? null : { kind: 'blocked' };
+  if (!t) return { kind: /\sid="(?:dp|dp-container|ppd)"/.test(html) ? 'empty' : 'blocked' };
   const title = text(t[1]) || null;
 
   // The first buy box is the one the page opens on. With "Subscribe & Save" it is the one-time purchase,

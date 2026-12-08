@@ -146,14 +146,16 @@ async function withPageCurrency(ex, url, known) {
 // `final`: the page was read in full, so a tab would add nothing. `note` says why there is no price.
 async function tryAmazon(url) {
   if (!isAmazonProduct(url)) return null;
-  const { status, html } = await fetchHtml(url);
+  let { status, html } = await fetchHtml(url);
+  let r = readAmazon(html);
+  // The empty page set the cookies it wanted: the same request now gets the product (seen in Firefox).
+  if (status !== 404 && r?.kind === 'empty') { ({ status, html } = await fetchHtml(url)); r = readAmazon(html); }
   const ex = {
     status: 'ok', title: null, price: null, currency: null, availability: null, hasStructuredPrice: false, gtin: null,
     fullText: '', areaText: null, textHash: null, viaTab: false, final: true, note: null
   };
   if (status === 404) return { ...ex, note: 'Amazon no longer has this page' };
-  const r = readAmazon(html);
-  if (!r) return null;
+  if (!r || r.kind === 'empty') return null;
   if (r.kind === 'blocked') return { ...ex, status: 'blocked', final: false, note: 'Amazon asked for a robot check. BuyTracker tries again at the next check; “Check now” reads the page in a tab.' };
   if (r.kind === 'nofeatured') return { ...ex, title: r.title, note: 'No main offer right now, only “See all buying options”' };
   if (r.kind === 'unavailable') return { ...ex, title: r.title, availability: 'OutOfStock' };
@@ -656,7 +658,10 @@ async function runCheck(watch, check) {
     if (!watch.selector) ex = await withPageCurrency(await tryShopify(watch.url).catch(() => null), watch.url, watch.currency); // Shopify fast-path (not for area watches)
     // A robot check or a failed request is no reason to open a tab while the user is doing something else:
     // the next scheduled check tries again, and "Check now" may open one.
-    if (!ex && !watch.selector && !watch.corrected) ex = await tryAmazon(watch.url).catch((e) => { if (check.asked) return null; throw e; });
+    if (!ex && !watch.selector && !watch.corrected) ex = await tryAmazon(watch.url).catch((e) => {
+      if (!check.asked) throw e;
+      return { status: 'blocked', title: null, viaTab: false, note: `Couldn’t reach Amazon: ${e.message || e}` };
+    });
     if (ex?.status === 'blocked' && !check.asked) ex.final = true;
     if (!ex) ex = (watch.fetchMode === 'tab') ? await extractViaTab(watch.url, watch.selector, tabOpts) : await fetchAndExtract(watch.url);
 
