@@ -12,8 +12,8 @@ price history** with a step chart and change markers.
 - ✅ **“+ Area”** — click any region of the page (price, promo banner) to watch just that part: when its text changes, BuyTracker alerts **“👀 Watched area changed”** and shows what it reads now.
 - ✅ **Right-click to watch** — context menu on any page or link: **“monitor price changes”** or **“monitor availability (restock)”**. Each creates a watch in the matching mode (notifications are filtered to that mode).
 - ✅ **Restock / availability detection** — fires **“📦 Back in stock”** on an out-of-stock → in-stock flip. Signal sources, best first: a **Shopify `/products/<handle>.js`** fast-path (free, exact per-variant `available` flag, no bot wall — covers magbak, enhauto, and most D2C stores), schema.org `availability` (read **independently of price**, since shops drop the price when OOS), and a DOM “sold out / add to cart” fallback.
-- ✅ **Deterministic extraction**: schema.org/JSON-LD and the Shopify feed first, then the rendered buy box, then a per-store recipe.
-- ✅ **Free recipe creator** for stores the built-in reader can't parse: the watch's card offers it, store by store, and nothing about a store is sent until the user allows it. A free, public Cloudflare Worker (`worker/`, Qwen3 on Workers AI) works out a per-store recipe (CSS selectors for price and stock) once; every later check runs it in the browser with no AI. Experts can run their own copy instead (Settings → Experimental feature).
+- ✅ **Deterministic extraction**: schema.org/JSON-LD, the Shopify feed and Amazon's buy box first, then the rendered buy box, then a per-store recipe.
+- ✅ **Free recipe creator** for stores the built-in reader can't parse: the watch's card offers it, store by store, and nothing about a store is sent until the user allows it. A free, public Cloudflare Worker (`worker/`, Gemma 4 on Workers AI) works out a per-store recipe (CSS selectors for price and stock) once; every later check runs it in the browser with no AI. Experts can run their own copy instead (Settings → Experimental feature).
   A price merely *read off* the rendered page (the DOM scan) counts as the product’s own **only while the product is purchasable** — an unavailable listing usually shows no price at all, so every amount on it belongs to a sponsored / “also viewed” neighbour.
   The DOM scan only considers amounts that speak for *this* product: anchored on the page’s product title (`<h1>`), it skips site chrome (e.g. the header cart panel), recommendation / ad rails, hidden elements, unselected variant options, and anything more than about a screen from the title.
   A check that can’t read a field records it as unknown and carries the last value forward — it never adds a blank point to the history.
@@ -112,6 +112,7 @@ node test/groups.test.mjs
 Watch this page ─► capture.js (rendered DOM, your session) ─► baseline + first price point
 Every N hours  ─► background.js acquires (cheapest reliable signal first):
                    ├─ Shopify /products/<handle>.js  (exact available + price, free)
+                   ├─ Amazon: the buy box's hidden fields in the plain HTML (amazon.js), no tab
                    ├─ fetch(url, credentials) from your IP → JSON-LD/schema.org price + availability
                    └─ open-tab fallback (real navigation) if blocked / no price
                         └─ per-store recipe (recipe.js), learned once from the recipe creator
@@ -139,6 +140,7 @@ Every N hours  ─► background.js acquires (cheapest reliable signal first):
 | `src/lib/sync.js` | Sync between computers: merges the watch list with `chrome.storage.sync` |
 | `src/lib/groups.js` | Product groups: EAN checking, grouping, the cheapest store, result-link cleanup |
 | `src/lib/titles.js` | Card titles: telling sibling listings apart, product names without the store, the search query |
+| `src/lib/amazon.js` | Reads price and stock from an Amazon page's plain HTML, without a tab |
 | `src/search.js` | Content script on Google results, registered only while a "Find in other stores" tab is open |
 | `src/lib/chart.js` | Dependency-free SVG step chart |
 | `src/popup.*` | Watchlist UI with inline charts |
@@ -147,6 +149,7 @@ Every N hours  ─► background.js acquires (cheapest reliable signal first):
 ## Notes & limitations
 
 - **Akamai/PerimeterX-class sites** (e.g. eprice.it) block a non-navigational `fetch`, so BuyTracker falls back to the **open-tab** path. That briefly opens an inactive background tab on each check for those watches — heavier and momentarily visible in the tab strip, but it works from your real session. Fine for non-urgent, low-frequency checks.
+- **Amazon** is read without a tab. If it answers a scheduled check with a robot check, the watch shows “blocked” and is tried again at its next check; only “Check now” opens a tab then. Kindle books are laid out differently and still use the tab.
 - The **area selector** is best-effort (id → stable class → nth-of-type). On sites with churning markup it may need re-creating; price-history watches don’t depend on it.
 - The Shopify `.js` fast-path reports price in the store currency but **not a currency code** — the currency is taken from the page’s JSON-LD when you add the watch from an open tab (right-click on the page). Prices are assumed to be in cents (×100); zero-decimal currencies (e.g. JPY) aren’t special-cased yet.
 

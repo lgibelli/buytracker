@@ -3,20 +3,23 @@
 // a declarative recipe (CSS selectors / a window-global path / a fixed currency) that the extension
 // then runs on every check with no AI at all.
 //
-// The model is Qwen3 30B on Workers AI (env.MODEL): in a test on seven live stores and the saved
-// Amazon traps it wrote a correct recipe every time, at ~30 neurons a recipe, so Workers AI's free
-// 10,000 neurons a day cover a few hundred stores. Its JSON reply is parsed and then held to the same
-// rules as before (no rail or per-product selectors, no code in price_global).
+// The model is Gemma 4 26B on Workers AI (env.MODEL). Cloudflare retired the one before it, Qwen3 30B, on
+// 2026-11-20 (error 5028 on every call). Of the models tested on eight live stores and the saved Amazon
+// traps, Gemma was the one that answered every time and left fields null where the page showed nothing,
+// at ~25 neurons a recipe, so Workers AI's free 10,000 neurons a day cover a few hundred stores. Its
+// JSON reply is parsed and then held to fixed rules (no rail or per-product selectors, no code in
+// price_global).
 
-export const DEFAULT_MODEL = '@cf/qwen/qwen3-30b-a3b-fp8';
+export const DEFAULT_MODEL = '@cf/google/gemma-4-26b-a4b-it';
 const AI_TIMEOUT_MS = 30_000;
 const MAX_OUTPUT_TOKENS = 2048;
 const RECIPE_VERSION = 2;
-// Neurons per million tokens [input, output], from Workers AI's pricing page. They price a call's worst
-// case before it is made (see worstCaseNeurons), so a model without an entry here is refused rather
-// than run unmetered: add its rates when switching env.MODEL.
-const NEURONS_PER_MTOK = {
-  '@cf/qwen/qwen3-30b-a3b-fp8': [4625, 30475]
+// `rates`: neurons per million tokens [input, output], from Workers AI's pricing page. They price a
+// call's worst case before it is made (see worstCaseNeurons), so a model without an entry here is
+// refused rather than run unmetered: add it when switching env.MODEL. `options` go with every call:
+// with thinking left on, Gemma 4 ran past AI_TIMEOUT_MS on every page tested.
+const MODELS = {
+  '@cf/google/gemma-4-26b-a4b-it': { rates: [9091, 27273], options: { chat_template_kwargs: { enable_thinking: false } } }
 };
 
 // Every field the extension's applyRecipe interprets, with what the model should put there.
@@ -153,9 +156,8 @@ function finishRecipe(r, model) {
 
 export const isUseful = (r) => !!(r.price_selector || r.price_global || r.in_stock_selector || r.out_of_stock_selector || r.out_of_stock_text);
 
-// The most a call can cost. The model's tokenizer is byte-level, so a token covers at least one byte of
-// input: bytes (plus the chat template) bound the input tokens, and max_tokens bounds the output.
-// Typical recipe: ~110 reserved, ~30 actually used.
+// The most a call can cost. A token covers at least one byte of input, so bytes (plus the chat template)
+// bound the input tokens, and max_tokens bounds the output. Typical recipe: ~150 reserved, ~25 actually used.
 function worstCaseNeurons(rates, messages) {
   const bytes = messages.reduce((n, m) => n + new TextEncoder().encode(m.content).length + 16, 64);
   return Math.ceil((bytes * rates[0] + MAX_OUTPUT_TOKENS * rates[1]) / 1e6);
@@ -173,8 +175,8 @@ function usedNeurons(rates, u) {
 // the caller can settle the meter; `overBudget` marks a refused booking.
 export async function deriveRecipe(env, snapshot, feedback, reserve) {
   const model = env.MODEL || DEFAULT_MODEL;
-  const rates = NEURONS_PER_MTOK[model];
-  if (!rates) throw new Error(`no neuron rates for ${model}: add them to NEURONS_PER_MTOK in derive.js`);
+  if (!MODELS[model]) throw new Error(`no neuron rates for ${model}: add it to MODELS in derive.js`);
+  const { rates, options } = MODELS[model];
   const messages = [{ role: 'system', content: SYSTEM }, { role: 'user', content: userMessage(snapshot, feedback) }];
   const reserved = worstCaseNeurons(rates, messages);
   if (!(await reserve(reserved))) throw Object.assign(new Error('daily limit reached'), { overBudget: true });
@@ -184,7 +186,7 @@ export async function deriveRecipe(env, snapshot, feedback, reserve) {
   const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('model timed out')), AI_TIMEOUT_MS); });
   let res;
   try {
-    res = await Promise.race([env.AI.run(model, { messages, max_tokens: MAX_OUTPUT_TOKENS, temperature: 0.1 }), timeout]);
+    res = await Promise.race([env.AI.run(model, { messages, max_tokens: MAX_OUTPUT_TOKENS, temperature: 0.1, ...options }), timeout]);
   } catch (e) {
     throw Object.assign(e instanceof Error ? e : new Error(String(e)), { reserved });
   } finally { clearTimeout(timer); }
