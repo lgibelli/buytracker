@@ -47,7 +47,7 @@ Checks run in your browser, while it is open (extension-only mode).
 
 | Store field | File |
 |---|---|
-| Screenshots (1280×800) | `screenshot-1-popup-1280x800.png`, `screenshot-2-options-1280x800.png` |
+| Screenshots (1280×800) | `screenshot-1-price-history-1280x800.png`, `screenshot-2-compare-stores-1280x800.png` (the popup of 0.1.20 with made-up stores and prices) |
 | Small promo tile (440×280) | `promo-small-440x280.png` |
 | Marquee promo tile (1400×560) | `promo-marquee-1400x560.png` |
 | Promo video (YouTube link) | `promo-video-30s.mp4`: upload it to YouTube and paste the link |
