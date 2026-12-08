@@ -9,6 +9,7 @@ import {
 import { syncSoon, syncRelevant } from './lib/sync.js';
 import { normGtin, cheapest, joinGroup, cleanLink, sameLink } from './lib/groups.js';
 import { productJsUrl, readProductJs } from './lib/shopify.js';
+import { isAmazonProduct, readAmazon } from './lib/amazon.js';
 import { storeless, searchQuery } from './lib/titles.js';
 import { installErrorReporting, reportError, isBug, sendFeedback } from './lib/report.js';
 import { sendable } from './lib/consent.js';
@@ -78,7 +79,7 @@ chrome.runtime.onMessage.addListener((msg, _s, sendResponse) => {
         addAreaFromTab().catch((e) => { console.warn('area', e); reportBug(e); });
         return sendResponse({ ok: true });
       }
-      if (msg.type === 'checkNow') return sendResponse({ ok: true, watch: await checkWatch(await getWatch(msg.id)) });
+      if (msg.type === 'checkNow') return sendResponse({ ok: true, watch: await checkWatch(await getWatch(msg.id), true) });
       if (msg.type === 'checkAll') { await checkDue(true); return sendResponse({ ok: true }); }
       if (msg.type === 'reportWrong') return sendResponse({ ok: true, ...(await reportWrong(msg.id, msg.feedback, !!msg.send)) });
       if (msg.type === 'findElsewhere') { await findElsewhere(msg.id); return sendResponse({ ok: true }); }
@@ -138,6 +139,25 @@ async function withPageCurrency(ex, url, known) {
   const page = await fetchAndExtract(url).catch(() => null);
   if (page?.status === 'ok' && page.currency) ex.currency = page.currency;
   return ex;
+}
+
+// Amazon's buy box, read from the page's HTML without a tab (lib/amazon.js). Null for any other address,
+// and for an Amazon page laid out another way (Kindle books), which is read like any other store's.
+// `final`: the page was read in full, so a tab would add nothing. `note` says why there is no price.
+async function tryAmazon(url) {
+  if (!isAmazonProduct(url)) return null;
+  const { status, html } = await fetchHtml(url);
+  const ex = {
+    status: 'ok', title: null, price: null, currency: null, availability: null, hasStructuredPrice: false, gtin: null,
+    fullText: '', areaText: null, textHash: null, viaTab: false, final: true, note: null
+  };
+  if (status === 404) return { ...ex, note: 'Amazon no longer has this page' };
+  const r = readAmazon(html);
+  if (!r) return null;
+  if (r.kind === 'blocked') return { ...ex, status: 'blocked', final: false, note: 'Amazon asked for a robot check. BuyTracker tries again at the next check; “Check now” reads the page in a tab.' };
+  if (r.kind === 'nofeatured') return { ...ex, title: r.title, note: 'No main offer right now, only “See all buying options”' };
+  if (r.kind === 'unavailable') return { ...ex, title: r.title, availability: 'OutOfStock' };
+  return { ...ex, title: r.title, price: r.price, currency: r.currency, availability: r.availability, hasStructuredPrice: true };
 }
 
 async function fetchHtml(url) {
@@ -348,7 +368,8 @@ async function rederiveFor(watch, feedback, svc) {
   const fresh = await getWatch(id);
   if (!fresh) throw new Error('Watch not found');
   fresh.fetchMode = 'tab';
-  return checkWatch(fresh);
+  fresh.corrected = true; // the recipe answers the user's correction: it outranks tryAmazon from now on
+  return checkWatch(fresh, true);
 }
 
 // Price and stock as the page itself states them. Structured prices (JSON-LD / Shopify .js / site
@@ -423,13 +444,15 @@ async function addByTab(tab, watchType) {
 }
 
 // A page we only have the address of (a link, a search result), read the way a check reads it: the
-// Shopify endpoint, else a plain fetch, and a background tab when that is walled off or finds neither a
-// structured price nor stock (a page that renders them with JS). The tab result is taken when it read
-// more. A cached recipe for the store applies in the tab, as at a check; none is derived here.
+// Shopify endpoint or Amazon's buy box, else a plain fetch, and a background tab when that is walled off
+// or finds neither a structured price nor stock (a page that renders them with JS). The tab result is
+// taken when it read more. A cached recipe for the store applies in the tab, as at a check; none is
+// derived here.
 async function readLink(url) {
   let ex = await withPageCurrency(await tryShopify(url).catch(() => null), url, null);
+  if (!ex) ex = await tryAmazon(url).catch(() => null);
   if (!ex) ex = await fetchAndExtract(url).catch(() => null);
-  if (!ex || ex.status !== 'ok' || (!ex.hasStructuredPrice && !ex.availability)) {
+  if (!ex || ex.status !== 'ok' || (!ex.final && !ex.hasStructuredPrice && !ex.availability)) {
     const ex2 = await extractViaTab(url, null).catch(() => null);
     if (ex2?.status === 'ok' && (!ex || ex.status !== 'ok' || ex2.price != null || ex2.availability)) ex = ex2;
     else if (!ex) ex = ex2;
@@ -606,16 +629,17 @@ async function saveChecked(watch) {
 // One check per watch at a time. "Check now" (or a report-wrong re-check) landing while the scheduled
 // pass is on the same watch ran it twice concurrently: two tabs, the same alert twice,
 // and the later save overwriting the earlier one. A second request joins the one in flight.
+// `asked`: the user pressed a button for it, rather than the schedule.
 const inFlight = new Map();
-function checkWatch(watch) {
+function checkWatch(watch, asked = false) {
   if (!watch) return Promise.reject(new Error('Watch not found'));
   if (inFlight.has(watch.id)) return inFlight.get(watch.id);
-  const run = runCheck(watch).finally(() => inFlight.delete(watch.id));
+  const run = runCheck(watch, asked).finally(() => inFlight.delete(watch.id));
   inFlight.set(watch.id, run);
   return run;
 }
 
-async function runCheck(watch) {
+async function runCheck(watch, asked) {
   // What Firefox hasn't allowed to leave the browser is off for this check (lib/consent.js).
   const settings = await sendable(await getSettings());
   const now = Date.now();
@@ -628,13 +652,17 @@ async function runCheck(watch) {
   try {
     let ex = null;
     if (!watch.selector) ex = await withPageCurrency(await tryShopify(watch.url).catch(() => null), watch.url, watch.currency); // Shopify fast-path (not for area watches)
+    if (!ex && !watch.selector && !watch.corrected) ex = await tryAmazon(watch.url);
+    // A robot check is no reason to open a tab while the user is doing something else: the next scheduled
+    // check tries again, and "Check now" may open one.
+    if (ex?.status === 'blocked' && !asked) ex.final = true;
     if (!ex) ex = (watch.fetchMode === 'tab') ? await extractViaTab(watch.url, watch.selector, tabOpts) : await fetchAndExtract(watch.url);
 
     // A tab renders client-side price/stock (hydrated JSON-LD, the buy box, the DOM price, a per-site
     // recipe) that a raw fetch can't see — many stores expose nothing without JS. Tab failures are
     // non-fatal: the check falls back to what the static fetch read.
     // Whether a tab read this check found the recipe service could help (see extractViaTab).
-    let tabOffer = ex.viaTab ? !!ex.recipeOffer : null;
+    let tabOffer = ex.viaTab ? !!ex.recipeOffer : ex.final ? false : null;
     const viaTab = () => extractViaTab(watch.url, watch.selector, tabOpts)
       .then((r) => { if (r.viaTab) tabOffer = !!r.recipeOffer; return r; })
       .catch((e) => ({ status: 'error', error: e }));
@@ -642,7 +670,7 @@ async function runCheck(watch) {
     // Sticky 'fetch' mode skips this step: the tab has already been shown to add nothing here.
     let triedTab = false;
     const staticLacks = ex.status === 'blocked' || (needPrice && !ex.hasStructuredPrice) || (needAvail && !ex.availability);
-    if (!ex.viaTab && staticLacks && watch.fetchMode !== 'fetch') {
+    if (!ex.viaTab && !ex.final && staticLacks && watch.fetchMode !== 'fetch') {
       triedTab = true;
       const ex2 = await viaTab();
       if (ex2.status === 'ok') {
@@ -665,7 +693,7 @@ async function runCheck(watch) {
     // "don't open a tab when the fetch already yields what's needed" — it must not strand a watch
     // missing, say, availability on a page whose stock is rendered by JS.
     const missing = (needPrice && res.price == null) || (needAvail && res.availability == null);
-    if ((ex.status === 'blocked' || missing) && !ex.viaTab && !triedTab) {
+    if ((ex.status === 'blocked' || missing) && !ex.viaTab && !ex.final && !triedTab) {
       const ex2 = await viaTab();
       if (ex2.status === 'ok') {
         const wasBlocked = ex.status === 'blocked';
@@ -679,7 +707,7 @@ async function runCheck(watch) {
     }
 
     if (ex.status === 'blocked') {
-      watch.lastStatus = 'blocked'; watch.lastError = 'blocked'; watch.lastCheckedAt = now;
+      watch.lastStatus = 'blocked'; watch.lastError = ex.note || 'blocked'; watch.lastCheckedAt = now;
       await saveChecked(watch); return watch;
     }
 
@@ -701,7 +729,7 @@ async function runCheck(watch) {
     const change = recordObservation(watch, { t: now, price: res.price, currency: res.currency, availability: res.availability });
     watch.lastStatus = (res.price == null && !res.availability) ? 'no_data' : 'ok';
     watch.lastCheckedAt = now;
-    watch.lastError = ex.recipeError
+    watch.lastError = ex.recipeError || ex.note
       || (watch.selector && !areaOkFinal ? 'watched area not found (selector may be stale — re-create the area watch)' : null);
     // Fields only the retired Claude fallback used.
     delete watch.lastLlmHash; delete watch.lastOfferActive; delete watch.baselineText;
@@ -790,7 +818,7 @@ async function checkPass(force) {
     const w = await getWatch(listed.id);
     if (!w || w.paused) continue;
     if (force || now - (w.lastCheckedAt || 0) >= (w.intervalMin || 360) * 60000) {
-      try { await checkWatch(w); } catch (e) { console.warn('check', w.id, e); reportBug(e); }
+      try { await checkWatch(w, force); } catch (e) { console.warn('check', w.id, e); reportBug(e); }
     }
   }
 }
