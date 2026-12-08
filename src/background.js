@@ -364,7 +364,7 @@ async function rederiveFor(watch, feedback, svc) {
   // now — checkWatch will re-read the recipe we just cached and apply it. A check already running on
   // this watch started before that recipe existed: let it finish rather than join it, then re-check
   // from the stored watch so its result isn't overwritten with this pre-derivation copy.
-  await inFlight.get(id)?.catch(() => {});
+  await inFlight.get(id)?.run.catch(() => {});
   const fresh = await getWatch(id);
   if (!fresh) throw new Error('Watch not found');
   fresh.fetchMode = 'tab';
@@ -629,17 +629,19 @@ async function saveChecked(watch) {
 // One check per watch at a time. "Check now" (or a report-wrong re-check) landing while the scheduled
 // pass is on the same watch ran it twice concurrently: two tabs, the same alert twice,
 // and the later save overwriting the earlier one. A second request joins the one in flight.
-// `asked`: the user pressed a button for it, rather than the schedule.
-const inFlight = new Map();
+// `asked`: the user pressed a button for it, rather than the schedule; joining a scheduled check makes it so.
+const inFlight = new Map(); // watch id → { asked, run }
 function checkWatch(watch, asked = false) {
   if (!watch) return Promise.reject(new Error('Watch not found'));
-  if (inFlight.has(watch.id)) return inFlight.get(watch.id);
-  const run = runCheck(watch, asked).finally(() => inFlight.delete(watch.id));
-  inFlight.set(watch.id, run);
-  return run;
+  const going = inFlight.get(watch.id);
+  if (going) { going.asked ||= asked; return going.run; }
+  const check = { asked };
+  inFlight.set(watch.id, check);
+  check.run = runCheck(watch, check).finally(() => inFlight.delete(watch.id));
+  return check.run;
 }
 
-async function runCheck(watch, asked) {
+async function runCheck(watch, check) {
   // What Firefox hasn't allowed to leave the browser is off for this check (lib/consent.js).
   const settings = await sendable(await getSettings());
   const now = Date.now();
@@ -652,10 +654,10 @@ async function runCheck(watch, asked) {
   try {
     let ex = null;
     if (!watch.selector) ex = await withPageCurrency(await tryShopify(watch.url).catch(() => null), watch.url, watch.currency); // Shopify fast-path (not for area watches)
-    if (!ex && !watch.selector && !watch.corrected) ex = await tryAmazon(watch.url);
-    // A robot check is no reason to open a tab while the user is doing something else: the next scheduled
-    // check tries again, and "Check now" may open one.
-    if (ex?.status === 'blocked' && !asked) ex.final = true;
+    // A robot check or a failed request is no reason to open a tab while the user is doing something else:
+    // the next scheduled check tries again, and "Check now" may open one.
+    if (!ex && !watch.selector && !watch.corrected) ex = await tryAmazon(watch.url).catch((e) => { if (check.asked) return null; throw e; });
+    if (ex?.status === 'blocked' && !check.asked) ex.final = true;
     if (!ex) ex = (watch.fetchMode === 'tab') ? await extractViaTab(watch.url, watch.selector, tabOpts) : await fetchAndExtract(watch.url);
 
     // A tab renders client-side price/stock (hydrated JSON-LD, the buy box, the DOM price, a per-site
