@@ -26,8 +26,9 @@ database_id = "79216ad0-0b93-4901-bd15-07e35723d606"
 binding = "AI"
 
 [vars]
-# Model for recipe derivation: Qwen3 30B wrote correct recipes on every store tested, at ~30 neurons each.
-MODEL = "@cf/qwen/qwen3-30b-a3b-fp8"
+# Model for recipe derivation, ~25 neurons a recipe. Cloudflare retires models with a few weeks' notice
+# (developers.cloudflare.com/changelog/product/workers-ai): a new one also needs an entry in MODELS in derive.js.
+MODEL = "@cf/google/gemma-4-26b-a4b-it"
 
 # Hard daily cap on AI spend, in Workers AI neurons: reserved before each call, settled from the reply.
 # Once reached, POST /recipe returns 429 with Retry-After until UTC midnight; the extension backs off and

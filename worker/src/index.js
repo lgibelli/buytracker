@@ -2,7 +2,7 @@
 //
 // The extension renders a product page in a real tab, reduces it to a small snapshot, and — for a
 // store whose page its built-in reader can't read, and only once the user has allowed that store — asks
-// here how to read it. derive.js has Qwen on Workers AI write a declarative recipe (selectors, a global
+// here how to read it. derive.js has a model on Workers AI write a declarative recipe (selectors, a global
 // path, a currency), which is cached in KV per store and shared: every later user of that store gets it
 // with no AI call, and the extension runs it locally on every check. Rendering stays in the extension.
 //
@@ -84,8 +84,8 @@ const INTAKE_MAX_BYTES = 16_384;
 const INTAKE = {
   feedback: { perClient: 20, perDay: 1000, keepMs: 365 * DAY_MS },
   errors: { perClient: 50, perDay: 5000, keepMs: 90 * DAY_MS },
-  // perDay is a second, independent limit under the neuron cap: 100 recipes a day, ~3,000 neurons at
-  // the ~30 a recipe takes.
+  // perDay is a second, independent limit under the neuron cap: 100 recipes a day, ~2,500 neurons at
+  // the ~25 a recipe takes.
   derive: { perClient: 20, perDay: 100 }
 };
 

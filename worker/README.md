@@ -13,8 +13,9 @@ Your own recipe worker); then it's used for every store, with no per-store promp
 
 - `src/index.js`: routing, rate limits, the AI meter, the shared-recipe rules, report intake.
 - `src/derive.js`: the prompt, the Workers AI call, parsing and checking the model's recipe.
-- Model: `@cf/qwen/qwen3-30b-a3b-fp8` (`MODEL` in `wrangler.toml`). In a test on seven live stores
-  and the saved Amazon traps it wrote a correct recipe every time, at ~30 neurons a recipe.
+- Model: `@cf/google/gemma-4-26b-a4b-it` (`MODEL` in `wrangler.toml`, its rates and options in `MODELS`
+  in `src/derive.js`), ~25 neurons a recipe. It was picked in a test on eight live stores and the saved
+  Amazon traps, after Cloudflare retired Qwen3 30B on 2026-11-20.
 
 ## Endpoints
 
@@ -49,7 +50,7 @@ Your own recipe worker); then it's used for every store, with no per-store promp
 Everything is bounded so that the service runs on free allowances.
 
 - **AI spend.** Before each model call the worker books that call's worst-case cost in neurons (from
-  the input size and `max_tokens`, priced with `NEURONS_PER_MTOK` in `src/derive.js`), and calls the
+  the input size and `max_tokens`, priced with `MODELS` in `src/derive.js`), and calls the
   model only if the booking fits under `DAILY_NEURONS`. Afterwards it settles to what the reply
   reports. Booking is one atomic D1 upsert, so parallel requests can't overshoot together; a call
   that timed out keeps its worst case booked. The default cap, 3,300 a day, is a third of Workers
